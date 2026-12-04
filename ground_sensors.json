@@ -1,0 +1,26 @@
+{
+  "_help": "Fixed ground NH3 sensors (ESP32 + MQ-137). Put the real GPS position of each sensor here (Google Maps: right-click -> copy coordinates). 'mission_file' is optional: a Mission Planner .waypoints file in mission_plans/. If it is empty, a 3x3 sampling grid around the sensor is generated automatically.",
+  "sensors": [
+    {
+      "id": "S1",
+      "name": "Ammonia storage tank",
+      "latitude": 13.0709941,
+      "longitude": 74.9937306,
+      "mission_file": ""
+    },
+    {
+      "id": "S2",
+      "name": "Compressor house",
+      "latitude": 13.0706797,
+      "longitude": 74.9941455,
+      "mission_file": ""
+    },
+    {
+      "id": "S3",
+      "name": "Loading valve station",
+      "latitude": 13.0701856,
+      "longitude": 74.993915,
+      "mission_file": ""
+    }
+  ]
+}

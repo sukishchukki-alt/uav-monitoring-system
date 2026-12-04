@@ -1,0 +1,6 @@
+# Raspberry Pi 5:  pip install -r requirements.txt --break-system-packages
+flask
+pymavlink
+smbus2
+ultralytics      # YOLOv8 (also installs opencv-python, numpy, pillow)
+pillow

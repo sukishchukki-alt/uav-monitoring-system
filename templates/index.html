@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>UAV Industrial Monitoring System</title>
+
+    <!-- Libraries are stored locally in static/vendor so the dashboard works without internet
+         (only the background map tiles need internet). -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/leaflet.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+
+<body>
+
+{% if demo %}
+<div class="demo-banner">DEMO MODE: simulated drone, NH₃ sensor and camera. Not real measurements.</div>
+{% endif %}
+
+<!-- ============================================================
+     HEADER
+============================================================ -->
+<header class="top-header">
+    <div class="brand-area">
+        <div class="brand-small">AUTONOMOUS UAV MONITORING SYSTEM</div>
+        <h1>Industrial Safety &amp; Pipeline Inspection Dashboard</h1>
+    </div>
+
+    <div class="header-right">
+        <div class="mission-name">
+            Mission
+            <strong id="header-mission">--</strong>
+        </div>
+        <div id="system-clock" class="system-clock">00:00:00</div>
+        <div id="connection-status" class="header-connection disconnected">
+            <span class="status-dot"></span>
+            <span id="connection-text">CONNECTING...</span>
+        </div>
+    </div>
+</header>
+
+<main class="dashboard-container">
+
+    <!-- ======================== LIVE SYSTEM SNAPSHOT ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">MISSION OVERVIEW</span>
+            <h2>Live System Snapshot</h2>
+        </div>
+
+        <div class="snapshot-grid">
+            <div class="snapshot-card">
+                <div class="card-icon">🚁</div>
+                <div class="card-content">
+                    <div class="card-label">UAV Status</div>
+                    <div id="drone-status" class="card-main-value">--</div>
+                    <div id="drone-status-sub" class="card-subtext">Autonomous flight controller</div>
+                </div>
+            </div>
+
+            <div class="snapshot-card">
+                <div class="card-icon">☁</div>
+                <div class="card-content">
+                    <div class="card-label">NH₃ Concentration</div>
+                    <div id="nh3-value" class="card-main-value">--</div>
+                    <div id="nh3-status" class="status-safe">--</div>
+                    <div id="nh3-source" class="card-subtext">--</div>
+                </div>
+            </div>
+
+            <div class="snapshot-card">
+                <div class="card-icon">🔋</div>
+                <div class="card-content">
+                    <div class="card-label">Battery (3S LiPo)</div>
+                    <div id="battery-value" class="card-main-value">--</div>
+                    <div id="battery-voltage-summary" class="card-subtext">Voltage: -- V</div>
+                </div>
+            </div>
+
+            <div class="snapshot-card">
+                <div class="card-icon">📍</div>
+                <div class="card-content">
+                    <div class="card-label">GPS Position</div>
+                    <div id="latitude" class="gps-main-value">--</div>
+                    <div id="longitude" class="card-subtext">--</div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ======================== SAFETY ALERT ======================== -->
+    <section class="section-block">
+        <div class="alert-panel">
+            <div>
+                <div class="section-kicker">SAFETY SYSTEM</div>
+                <h2>System Alert</h2>
+            </div>
+            <div id="alert-message" class="alert-message normal">SYSTEM NORMAL</div>
+        </div>
+    </section>
+
+    <!-- ======================== GROUND SENSOR NETWORK (leak alerts) ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">GAS LEAK DETECTION</span>
+            <h2>Ground Sensor Network</h2>
+            <p>Fixed ESP32 + MQ-137 sensors in the plant. A reading ≥ {{ ground_alarm_ppm|int }} ppm raises a leak alert; the operator confirms before the drone is launched to map the leak.</p>
+        </div>
+
+        <div id="alert-banner" class="leak-banner hidden">
+            <div class="leak-icon">🚨</div>
+            <div class="leak-text">
+                <div class="leak-title" id="alert-title">LEAK ALERT</div>
+                <div class="leak-detail" id="alert-detail">--</div>
+            </div>
+            <div class="leak-actions">
+                <button id="btn-alert-launch" class="btn btn-danger" type="button">🚁 Launch gas response mission</button>
+                <button id="btn-alert-dismiss" class="btn" type="button">Dismiss</button>
+            </div>
+        </div>
+
+        <div id="sensor-grid" class="sensor-grid">
+            <div class="sensor-card"><span class="card-label">Waiting for ground sensors...</span></div>
+        </div>
+        <div id="alert-history" class="alert-history"></div>
+    </section>
+
+    <!-- ======================== MISSION CONTROL (FR1, FR2) ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">AUTONOMOUS MISSION</span>
+            <h2>Mission Control</h2>
+            <p>Who is flying the drone, waypoint progress, and operator commands. The pilot can always take over with the RC mode switch.</p>
+        </div>
+
+        <div class="mission-control">
+            <div class="mc-panel">
+                <div class="mission-type-row">
+                    <span class="card-label">Current mission</span>
+                    <span id="mission-type-badge" class="mission-badge manual">Manual flight</span>
+                </div>
+                <div id="control-banner" class="control-banner nolink">
+                    <div>
+                        <div class="label">In control</div>
+                        <div id="control-value" class="value">NO LINK</div>
+                    </div>
+                    <div style="text-align:right">
+                        <div class="label">Flight mode</div>
+                        <div id="mc-mode" class="value" style="font-size:18px">--</div>
+                    </div>
+                    <div id="mission-phase" class="phase" style="flex-basis:100%">Pixhawk not connected</div>
+                </div>
+
+                <div class="mc-tiles">
+                    <div class="mc-tile"><span>Mission item</span><strong id="mc-item">--</strong></div>
+                    <div class="mc-tile"><span>Next waypoint</span><strong id="mc-next">--</strong></div>
+                    <div class="mc-tile"><span>Distance home</span><strong id="mc-home">--</strong></div>
+                    <div class="mc-tile"><span>RC transmitter</span><strong id="mc-rc">--</strong></div>
+                </div>
+
+                <div class="progress-row">
+                    <div class="progress-label">
+                        <span id="mc-progress-label">Waypoints completed</span>
+                        <strong id="mc-progress-text">0 / 0</strong>
+                    </div>
+                    <div class="progress"><div id="mc-progress-bar"></div></div>
+                    <div id="wp-chips" class="wp-chips"></div>
+                </div>
+
+                <div id="inspecting" class="inspecting"><span class="spinner"></span><span id="inspecting-text">Inspecting...</span></div>
+
+                <div id="command-status" class="command-status hidden"></div>
+
+                <div class="mc-actions">
+                    <button id="btn-corrosion" class="btn btn-primary" type="button">🔧 Start corrosion inspection</button>
+                    <button id="btn-rtl" class="btn btn-danger-outline" type="button">⏎ RTL now</button>
+                    <button id="btn-inspect" class="btn" type="button">📷 Inspect now</button>
+                    <button id="btn-load-plan" class="btn" type="button">⟳ Reload plan</button>
+                    <button id="btn-new-mission" class="btn" type="button">＋ New mission</button>
+                    <span id="mc-message" class="mc-message"></span>
+                </div>
+            </div>
+
+            <div class="mc-panel">
+                <h3>Mission Event Log</h3>
+                <ul id="event-log" class="event-log">
+                    <li><time>--</time><span>Waiting for events...</span></li>
+                </ul>
+            </div>
+        </div>
+    </section>
+
+    <!-- ======================== 2D HAZARD ZONE MAP (FR9) ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">ENVIRONMENT MAPPING</span>
+            <h2>2D Hazard Zone Map</h2>
+            <p>Surveyed area divided into {{ cell_m|int }} m cells coloured by the highest NH₃ reading:
+               green = safe (&lt; {{ alarm_ppm|int }} ppm), amber = caution ({{ alarm_ppm|int }}–{{ danger_ppm|int }} ppm),
+               red = danger (≥ {{ danger_ppm|int }} ppm). Unsurveyed ground is left blank. Ground sensors, corrosion detections, inspected pipe sections and flagged locations are marked.</p>
+        </div>
+
+        <div class="map-panel">
+            <div class="map-header">
+                <div>
+                    <h3>Ammonia Hazard &amp; Corrosion Map</h3>
+                    <p>Live UAV, planned route, inspection points, hazard zones, flagged NH₃ locations and corrosion sites</p>
+                </div>
+                <div class="map-toolbar">
+                    <select id="mission-select" class="mission-select" title="Choose which mission to view">
+                        <option value="current">Current mission</option>
+                    </select>
+                    <a id="dl-geojson" class="btn btn-small" href="/api/mission/current/hazard_map.geojson">⬇ GeoJSON</a>
+                    <a id="dl-zip" class="btn btn-small" href="/api/mission/current/download.zip">⬇ All data (ZIP)</a>
+                    <span id="gps-map-connection" class="map-live-status offline">● WAITING</span>
+                </div>
+            </div>
+
+            <div id="viewing-banner" class="viewing-banner"></div>
+
+            <div class="hazard-summary">
+                <div><span>Surveyed area</span><strong id="hz-surveyed">0 m²</strong></div>
+                <div><span>Hazardous area</span><strong id="hz-hazard" class="danger-text">0 m²</strong></div>
+                <div><span>Danger cells</span><strong id="hz-danger" class="danger-text">0</strong></div>
+                <div><span>Max NH₃</span><strong id="hz-max">--</strong></div>
+                <div><span>Flagged locations</span><strong id="hz-flags" class="warn-text">0</strong></div>
+                <div><span>Corrosion sites</span><strong id="hz-corrosion">0</strong></div>
+            </div>
+
+            <div id="hazard-map" class="hazard-map"></div>
+
+            <div id="gps-map-status" class="gps-map-status">
+                <div><span>GPS</span><strong id="map-gps">WAITING</strong></div>
+                <div><span>Satellites</span><strong id="map-satellites">--</strong></div>
+                <div><span>Latitude</span><strong id="map-latitude">--</strong></div>
+                <div><span>Longitude</span><strong id="map-longitude">--</strong></div>
+                <div><span>Altitude</span><strong id="map-altitude">--</strong></div>
+                <div><span>Heading</span><strong id="map-heading">--</strong></div>
+            </div>
+
+            <div class="map-legend-row">
+                <span><i class="zone-swatch safe"></i> Safe zone</span>
+                <span><i class="zone-swatch caution"></i> Caution zone</span>
+                <span><i class="zone-swatch danger"></i> Danger zone</span>
+                <span><span class="legend-drone">🚁</span> Live UAV</span>
+                <span><span class="legend-home">🏠</span> Home</span>
+                <span><i class="legend-route"></i> Planned route</span>
+                <span><span class="legend-line"></span> Flight path</span>
+                <span>❗ Flagged NH₃</span>
+                <span>⚠ Corrosion</span>
+                <span>📡 Ground sensor</span>
+                <span><i class="pipe-dot"></i> Pipe inspected, no corrosion</span>
+                <span>Use the layer button (top-right of map) to show / hide layers.</span>
+            </div>
+        </div>
+    </section>
+
+    <!-- ======================== FLAGGED LOCATIONS (FR8) + INSPECTION LOG (FR7) ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">INSPECTION RESULTS</span>
+            <h2>Flagged Locations &amp; Inspection Log</h2>
+            <p>Click a row to show it on the map</p>
+        </div>
+
+        <div class="two-col">
+            <div class="table-panel">
+                <div class="panel-head">
+                    <div>
+                        <h3>Flagged NH₃ Locations</h3>
+                        <p>Readings ≥ {{ alarm_ppm|int }} ppm (alarm threshold)</p>
+                    </div>
+                    <span id="flag-count" class="pill none">0</span>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>#</th><th>Max NH₃</th><th>Level</th><th>Location</th><th>Readings</th><th>Last seen</th></tr></thead>
+                        <tbody id="flag-table"><tr><td colspan="6" class="empty">No flagged locations</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="table-panel">
+                <div class="panel-head">
+                    <div>
+                        <h3>Sampling &amp; Inspection Points</h3>
+                        <p>Averaged NH₃ at each gas-mission waypoint, plus manual inspections (GPS &amp; time tagged)</p>
+                    </div>
+                    <span id="insp-count" class="pill none">0</span>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>#</th><th>WP</th><th>Time</th><th>Location</th><th>NH₃</th><th>Corrosion</th><th>Photo</th></tr></thead>
+                        <tbody id="insp-table"><tr><td colspan="7" class="empty">No sampling points yet</td></tr></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ======================== UAV TELEMETRY ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">FLIGHT DATA</span>
+            <h2>UAV Telemetry</h2>
+            <p>Onboard flight and positioning data</p>
+        </div>
+
+        <div class="telemetry-panel">
+            <div class="telemetry-row"><div class="telemetry-label">✈ Flight Status</div><strong id="telemetry-flight-status">OFFLINE</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">📍 Latitude</div><strong id="telemetry-lat">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">📍 Longitude</div><strong id="telemetry-lng">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">↑ Altitude</div><strong id="telemetry-altitude">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">➜ Ground Speed</div><strong id="telemetry-groundspeed">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">🧭 Heading</div><strong id="telemetry-heading">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">⟲ Attitude (Roll / Pitch / Yaw)</div><strong id="telemetry-attitude">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">🔋 Battery</div><strong id="telemetry-battery">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">⚡ Battery Voltage</div><strong id="telemetry-battery-voltage">--</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">📡 Connection</div><strong id="telemetry-connection">OFFLINE</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">👁 GPS Status</div><strong id="telemetry-gps-status">NO FIX</strong></div>
+            <div class="telemetry-row"><div class="telemetry-label">🧪 NH₃ Sensor (ADC / Rs / Rs÷R0)</div><strong id="telemetry-nh3-raw">--</strong></div>
+        </div>
+    </section>
+
+    <!-- ======================== NH3 HISTORY CHART ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">GAS DETECTION</span>
+            <h2>NH₃ Concentration History</h2>
+            <p>Live ammonia readings with the alarm ({{ alarm_ppm|int }} ppm) and danger ({{ danger_ppm|int }} ppm) levels</p>
+        </div>
+        <div class="chart-panel">
+            <canvas id="nh3Chart"></canvas>
+        </div>
+    </section>
+
+    <!-- ======================== AUTOMATIC CORROSION MONITORING ======================== -->
+    <section class="section-block">
+        <div class="section-title">
+            <span class="section-kicker">LIVE AI INSPECTION</span>
+            <h2>Automatic Camera Corrosion Detection</h2>
+            <p>Corrosion inspection missions: photo every few seconds → pipe? → corrosion on the pipe? → save (with GPS &amp; time) or delete.</p>
+        </div>
+
+        <div class="auto-corrosion-panel">
+            <div class="auto-corrosion-header">
+                <div>
+                    <div class="card-label">CAMERA</div>
+                    <strong id="auto-camera-status" class="auto-status offline">OFFLINE</strong>
+                    <div id="auto-camera-error" class="camera-error"></div>
+                </div>
+                <div>
+                    <div class="card-label">AI STATUS</div>
+                    <strong id="auto-corrosion-status" class="auto-status safe">NO CORROSION</strong>
+                </div>
+            </div>
+
+            <div class="pipe-stats">
+                <div><span>Photos checked</span><strong id="ps-photos">0</strong></div>
+                <div><span>No pipe → deleted</span><strong id="ps-nopipe">0</strong></div>
+                <div><span>Pipe OK → deleted, logged</span><strong id="ps-ok" class="safe-text">0</strong></div>
+                <div><span>Corrosion → saved</span><strong id="ps-corr" class="danger-text">0</strong></div>
+            </div>
+            <div id="pipe-note" class="pipe-note"></div>
+
+            <div class="auto-corrosion-grid">
+                <div class="auto-corrosion-image-panel">
+                    <div class="card-label">Latest Detection Image</div>
+                    <div class="auto-image-frame">
+                        <img id="auto-corrosion-image" class="auto-corrosion-image hidden"
+                             alt="Latest automatic corrosion detection">
+                        <div id="auto-corrosion-image-placeholder" class="image-placeholder">
+                            <div class="placeholder-icon">📷</div>
+                            <strong id="auto-placeholder-title">Waiting for detection</strong>
+                            <span>The camera runs during corrosion inspection missions</span>
+                        </div>
+                    </div>
+                    <div id="auto-corrosion-time" class="card-subtext"></div>
+                </div>
+
+                <div class="auto-corrosion-info">
+                    <div class="auto-info-card"><span>Detected Class</span><strong id="auto-corrosion-class">--</strong></div>
+                    <div class="auto-info-card"><span>Confidence</span><strong id="auto-corrosion-confidence">--</strong></div>
+                    <div class="auto-info-card"><span>Total Detections (this mission)</span><strong id="auto-corrosion-count">0</strong></div>
+                    <div class="auto-info-card"><span>Last Capture</span><strong id="auto-camera-last-capture">--</strong></div>
+                    <div id="auto-corrosion-list" class="detection-list">
+                        <p class="empty-detection">No current corrosion regions detected.</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="corrosion-history-block">
+                <h3>Saved Corrosion Detection History</h3>
+                <div id="corrosion-history" class="corrosion-history-list">
+                    <p class="empty-detection">No saved corrosion detections yet.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+</main>
+
+<footer class="footer">
+    UAV-Based Ammonia Leak Detection &amp; Pipeline Corrosion Inspection System
+</footer>
+
+<!-- ============================================================
+     LAUNCH CONFIRMATION (operator must confirm every launch)
+============================================================ -->
+<div id="launch-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-box">
+        <div class="modal-head">
+            <div>
+                <div class="section-kicker" id="modal-kicker">CONFIRM LAUNCH</div>
+                <h2 id="modal-title">--</h2>
+            </div>
+            <button id="modal-close" class="modal-x" type="button" aria-label="Close">×</button>
+        </div>
+        <div id="modal-body" class="modal-body">Loading plan and pre-flight checks...</div>
+        <div class="modal-warning">
+            ⚠ The pilot must be standing by with the RC transmitter, mode switch in the <b>middle (AUTO)</b>
+            position. Flip it <b>up to LOITER</b> to take manual control at any time.
+        </div>
+        <div class="modal-actions">
+            <button id="modal-cancel" class="btn" type="button">Cancel</button>
+            <button id="modal-upload" class="btn" type="button">Upload only (pilot launches)</button>
+            <button id="modal-launch" class="btn btn-danger" type="button">✔ Confirm &amp; Launch</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    window.UAV_CONFIG = { alarmPpm: {{ alarm_ppm }}, dangerPpm: {{ danger_ppm }}, groundAlarmPpm: {{ ground_alarm_ppm }} };
+</script>
+<script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
+<script src="{{ url_for('static', filename='vendor/leaflet/leaflet.js') }}"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+
+</body>
+</html>
